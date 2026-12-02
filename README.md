@@ -1,137 +1,112 @@
 # 文字实验室
 
-一个中文文本分析小工具：输入中文文本，获得全文拼音及情感倾向评分，并按访客会话保存分析历史。不同浏览器会话的历史记录相互隔离。
+一个中文文本分析小工具：输入一段中文，获得全文拼音及情感倾向评分，并按访客会话保存分析历史。不同浏览器会话的历史记录相互隔离。
 
-本项目是「零到全栈」课程的贯穿练习，现已完成第 7.2 节的服务器部署改造。
+本项目是「零到全栈」课程的贯穿练习，现已完成第 7.5 节的存储升级：数据存储已从 SQLite 迁移至 PostgreSQL 16。
 
-> 本 README 按课程 7.1 的完整项目说明和 7.2 的更新要求整理，并适配当前阿里云 Ubuntu 用户 `admin`。它不是教师 GitHub 上现成的 7.2 README 原文件。
+> 本 README 按课程 7.5 要求整理，并适配当前阿里云 Ubuntu 用户 `admin` 及 HTTP 访问环境（`http://101.132.189.39`）。
 
 ## 技术栈
 
 - 前端：Next.js（静态导出）+ React
-- 后端：FastAPI + Uvicorn
+- 后端：FastAPI + Uvicorn + psycopg
 - 中文分析：pypinyin（拼音）+ SnowNLP（情感）
-- 数据存储：SQLite；通过会话区分不同访问者
-- 部署：Ubuntu + Nginx（静态文件及 `/api/` 反向代理）+ systemd（服务管理）
+- 数据存储：PostgreSQL 16；通过会话 Cookie 区分不同访客
+- 部署：Ubuntu 24.04 + Nginx（静态文件及 `/api/` 反向代理）+ systemd（服务管理）
+
+## 项目结构
+
+| 路径 | 内容 |
+| --- | --- |
+| `app/`、`components/` | 页面和 React 组件 |
+| `css/`、`data/` | 样式和静态数据 |
+| `backend/main.py` | 分析和历史记录 API |
+| `backend/storage.py` | PostgreSQL 连接、建表和读写 |
+| `backend/migrate.py` | SQLite 历史数据迁移至 PostgreSQL 的一次性脚本 |
+| `backend/requirements.txt` | 后端 Python 依赖 |
 
 ## 功能与接口
 
 - 首页：通过 `GET /api/profile` 获取展示内容。
-- 文字实验室：通过 `POST /api/analyze` 生成文本分析结果。
+- 文字实验室：通过 `POST /api/analyze` 生成文本分析结果并写入 PostgreSQL。
 - 历史记录：通过 `GET /api/history` 查看当前会话的历史。
 - 开发文档：FastAPI 本地提供 `/docs`；生产环境 Nginx 只代理 `/api/`，不对公网转发 `/docs`。
 
-## 本地跑起来
+## 准备环境和配置
 
-要求：Node.js 18+、Python 3.10+。
+要求：Node.js 18.18+、Python 3.10+、PostgreSQL 16。
 
-**1. 启动后端**
+### 1. 准备 PostgreSQL 16 用户和库
 
-在项目根目录下：
+先启动 PostgreSQL 16 服务，以超级用户 `postgres` 连接后创建项目专属用户和数据库（必须指定 `OWNER`，避免 PostgreSQL 15+ 建表时报 `permission denied for schema public`）：
+
+```sql
+CREATE USER textlab_backend;
+CREATE DATABASE textlab OWNER textlab_backend;
+```
+
+在同一个 `psql` 会话里为项目用户设置密码（避免明文密码留进历史记录）：
+
+```sql
+\password textlab_backend
+```
+
+### 2. 环境变量说明
+
+实际配置文件不纳入 Git，请参考根目录 `.env.example` 与 `backend/.env.example` 创建。
+
+| 配置项 | 所在文件 | 本地开发 | 当前生产环境 |
+| --- | --- | --- | --- |
+| `NEXT_PUBLIC_API_BASE_URL` | `.env.local` / `.env.production` | `http://localhost:8000` | 留空，浏览器使用同源相对路径 `/api/` |
+| `ALLOWED_ORIGINS` | `backend/.env` | `http://localhost:3000` | `http://101.132.189.39` |
+| `DATABASE_URL` | `backend/.env` | `postgresql://textlab_backend:本地密码@localhost:5432/textlab` | `postgresql://textlab_backend:服务器密码@localhost:5432/textlab` |
+
+> 注意：`NEXT_PUBLIC_` 前缀变量会打包进浏览器端代码，绝不能放密码或密钥；后端 `backend/.env` 含数据库密码，线上应执行 `chmod 600 .env` 收紧权限。
+
+## 本地运行
+
+在项目根目录打开两个终端：
+
+**1. 启动后端（终端 1）**
+
+Windows（PowerShell）：
+
+```powershell
+cd backend
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+fastapi dev
+```
+
+macOS / Ubuntu：
 
 ```bash
 cd backend
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
-cp -n .env.example .env
-```
-
-在 `backend/.env` 中配置：
-
-```env
-ALLOWED_ORIGINS=http://localhost:3000
-```
-
-启动开发服务器：
-
-```bash
 fastapi dev
 ```
 
-后端默认可通过 `http://127.0.0.1:8000` 访问。
+后端默认监听 `http://localhost:8000`（首次启动会自动创建 `history` 表与索引）。
 
-> Windows PowerShell：如果 `python3` 不可用，请使用 `python -m venv .venv`；激活虚拟环境使用 `.venv\Scripts\Activate.ps1`。Windows 上不支持 Bash 的 `cp` 写法时，可使用 `Copy-Item .env.example .env`。
-
-**2. 启动前端（另开一个终端）**
-
-回到项目根目录：
+**2. 启动前端（终端 2）**
 
 ```bash
 npm install
-cp -n .env.example .env.local
-```
-
-在 `.env.local` 中配置：
-
-```env
-NEXT_PUBLIC_API_BASE_URL=http://localhost:8000
-```
-
-启动开发服务器：
-
-```bash
 npm run dev
 ```
 
 浏览器打开 `http://localhost:3000`。
 
-本地前端和后端运行在不同端口，属于跨源请求，因此开发环境仍需要 FastAPI 的 CORS 配置。
-
 ## 部署到服务器
 
-以下步骤针对当前阿里云 Ubuntu 环境，项目目录为 `/home/admin/zero-to-tech`。第一次部署需安装 Python 3.10+、Node.js 18+、Nginx，并将代码放到这个目录。
+以下针对当前阿里云 Ubuntu 24.04 环境（用户 `admin`，目录 `/home/admin/zero-to-tech`）：
 
-**1. 更新代码**
-
-```bash
-cd ~/zero-to-tech
-git pull
-```
-
-**2. 前端：配置和构建**
-
-```bash
-cd ~/zero-to-tech
-npm install
-cp -n .env.example .env.production
-```
-
-编辑 `.env.production`，将变量值留空：
-
-```env
-NEXT_PUBLIC_API_BASE_URL=
-```
-
-构建前检查服务器上是否还有 `.env.local`，因为它可能优先于 `.env.production` 生效。确定最终生产配置正确后执行：
-
-```bash
-npm run build
-```
-
-Next.js 静态导出生成 `out/`，Nginx 将直接提供其中的 HTML、CSS、JavaScript 文件。运行这些静态文件不需要常驻 Node.js 进程。
-
-**3. 后端：虚拟环境、依赖、配置**
-
-```bash
-cd ~/zero-to-tech/backend
-python3 -m venv --prompt=zero-to-tech .venv  # 首次创建时执行
-source .venv/bin/activate
-pip install -r requirements.txt
-cp -n .env.example .env
-```
-
-服务器的 `backend/.env` 中配置：
-
-```env
-ALLOWED_ORIGINS=http://101.132.189.39
-```
-
-生产环境前后端通过 Nginx 同源访问；仍保留此项配置，以满足项目的启动要求及本地跨源开发需要。不要把 `.env` 中的私密信息提交到 Git 仓库。
-
-**4. 使用 systemd 托管后端**
-
-首次部署时创建 `/etc/systemd/system/zero-backend.service`：
+1. **PostgreSQL 16**：使用 `apt` 安装并启用 `postgresql` 服务，按上文创建 `textlab_backend` 用户与 `textlab` 库（`OWNER textlab_backend`），仅允许本机 `localhost:5432` 访问。
+2. **前端**：在项目根目录准备 `.env.production`（`NEXT_PUBLIC_API_BASE_URL=` 留空，确认无 `.env.local` 覆盖），执行 `npm install && npm run build`，产物输出至 `out/`。
+3. **后端**：在 `backend/` 激活 `.venv` 安装 `requirements.txt`，配置 `backend/.env`（并 `chmod 600 .env`），由 `/etc/systemd/system/zero-backend.service` 托管运行：
 
 ```ini
 [Unit]
@@ -147,93 +122,8 @@ Restart=always
 WantedBy=multi-user.target
 ```
 
-应用服务配置并启动：
-
-```bash
-sudo systemctl daemon-reload
-sudo systemctl start zero-backend
-sudo systemctl enable zero-backend
-sudo systemctl status zero-backend
-```
-
-后端只监听 `127.0.0.1:8000`。Nginx 与 FastAPI 在同一台服务器上通信，无需向公网开放 8000 端口。
-
-**5. 配置 Nginx 静态服务和反向代理**
-
-编辑 `/etc/nginx/sites-available/default` 中本项目对应的 `server` 块，不要误删其他站点配置：
-
-```nginx
-server {
-    listen 80 default_server;
-    server_name _;
-
-    root /home/admin/zero-to-tech/out;
-    index index.html;
-
-    location / {
-        try_files $uri $uri.html $uri/ =404;
-    }
-
-    location /api/ {
-        proxy_pass http://127.0.0.1:8000;
-
-        proxy_set_header Host              $host;
-        proxy_set_header X-Real-IP         $remote_addr;
-        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-    }
-}
-```
-
-`proxy_pass` 的目标不要额外加尾部 `/`，以便向后端保留原始 `/api/...` 路径。
-
-```bash
-sudo nginx -t
-sudo systemctl reload nginx
-```
-
-**6. 配置云平台防火墙**
-
-- TCP 22：SSH 管理（推荐进一步限制允许访问的来源地址）。
-- TCP 80：HTTP 网站访问。
-- TCP 8000：不要对公网放行。
-
-本节仍使用 HTTP；后续配置 HTTPS 时需额外开放 TCP 443。
-
-**7. 验证部署**
-
-在云服务器上：
-
-```bash
-sudo systemctl status zero-backend
-sudo ss -lntp | grep :8000
-curl -i http://127.0.0.1:8000/docs
-curl -i http://127.0.0.1/api/profile
-```
-
-`ss` 应显示 FastAPI 监听 `127.0.0.1:8000`。本机访问 `/docs` 和经 Nginx 访问 `/api/profile` 应正常返回 HTTP 响应。
-
-在个人电脑浏览器访问 `http://101.132.189.39`，验证首页、文字分析、拼音和历史记录。用无痕窗口再次访问，确认不同会话的历史不会混在一起。
-
-打开开发者工具的 Network 面板，确认 API 请求使用与网页相同的协议、主机和端口，并且不再直接请求公网 `:8000`。最后确认公网 `http://101.132.189.39:8000` 无法连接。
-
-## 配置说明
-
-实际配置文件不纳入 Git。请根据对应目录里的 `.env.example` 创建。
-
-**前端**：本地使用 `.env.local`，生产构建使用 `.env.production`。
-
-| 变量 | 作用 | 本地开发 | 生产环境 |
-| --- | --- | --- | --- |
-| `NEXT_PUBLIC_API_BASE_URL` | API 请求的基础地址 | `http://localhost:8000` | 留空，浏览器使用同源相对路径 |
-
-**后端**：`backend/.env`。
-
-| 变量 | 作用 | 本地开发 | 当前生产环境 |
-| --- | --- | --- | --- |
-| `ALLOWED_ORIGINS` | CORS 允许的前端来源 | `http://localhost:3000` | `http://101.132.189.39` |
-
-注意：`NEXT_PUBLIC_` 前缀变量可能在构建时进入浏览器端代码，绝不能用于保存 API 密钥或密码。修改生产环境前端变量后必须重新构建。
+4. **Nginx**：根目录指向 `/home/admin/zero-to-tech/out`，页面路由使用 `try_files $uri $uri.html $uri/ =404;`，`/api/` 反向代理至 `http://127.0.0.1:8000`（不加尾部 `/`）。
+5. **防火墙**：公网仅开放 TCP `22`（SSH）和 `80`（HTTP；后续启用 HTTPS 时再开 `443`）。**绝不对公网开放 `8000`（后端）和 `5432`（PostgreSQL）端口。**
 
 ## 日常发布
 
@@ -241,40 +131,40 @@ curl -i http://127.0.0.1/api/profile
 cd ~/zero-to-tech
 git pull
 
-# 改动前端源代码或构建配置时
+# 改动前端代码或配置时
 npm run build
 
-# 改动后端代码时
+# 改动后端依赖时（在 backend/.venv 激活状态下）
+pip install -r backend/requirements.txt
+
+# 改动后端代码或配置时
 sudo systemctl restart zero-backend
 ```
-
-如更新了后端依赖，还需在 `backend/.venv` 中重新安装 `requirements.txt` 中的依赖，然后重启后端。
 
 ## 常用运维命令
 
 ```bash
-# 后端进程管理
+# 后端进程与日志
 sudo systemctl status zero-backend
-sudo systemctl start zero-backend
-sudo systemctl stop zero-backend
 sudo systemctl restart zero-backend
+sudo journalctl -u zero-backend -n 50
 
-# 查看后端日志
-journalctl -u zero-backend -n 50
-journalctl -u zero-backend -f
+# PostgreSQL 服务与连库检查
+sudo systemctl status postgresql
+psql -h localhost -p 5432 -U textlab_backend -d textlab
 
-# 修改 Nginx 配置后
+# Nginx 检查与重载
 sudo nginx -t
 sudo systemctl reload nginx
-sudo systemctl status nginx
 
-# 检查监听和反向代理
-sudo ss -lntp | grep :8000
-curl -i http://127.0.0.1/api/profile
+# 服务器内存与高占用进程排查
+free -h
+ps aux --sort=-%mem | head -n 10
 ```
 
 ## 课程参考
 
 - [零到全栈：7.1 先上线](https://xn--ygr25xpohxwz.com/zero-to-fullstack/lessons/module-7-1/)
 - [零到全栈：7.2 systemd 与 Nginx 反向代理](https://xn--ygr25xpohxwz.com/zero-to-fullstack/lessons/module-7-2/)
+- [零到全栈：7.5 把存储从 SQLite 切换到 PostgreSQL](https://xn--ygr25xpohxwz.com/zero-to-fullstack/lessons/module-7-5/)
 - [老师的 GitHub 配套代码仓库](https://github.com/joylibo/zero-to-tech-demos)
